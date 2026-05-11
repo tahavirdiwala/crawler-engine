@@ -1,0 +1,83 @@
+version: "3.9"
+
+# Brings up Postgres, the Node scraper, and the Rust engine together.
+# Run from this directory (rust/crawler-engine):
+#   docker compose up --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: crawler
+      POSTGRES_PASSWORD: crawler
+      POSTGRES_DB: crawler
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crawler -d crawler"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  scraper:
+    build:
+      context: ../../js/node-scraper
+      dockerfile: Dockerfile
+    environment:
+      PORT: "3000"
+      LOG_LEVEL: "info"
+      HEADLESS: "true"
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  engine:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      RUST_LOG: "info,sqlx=warn"
+      HTTP_ADDR: "0.0.0.0:8080"
+      DATABASE_URL: "postgres://crawler:crawler@postgres:5432/crawler"
+      SCRAPER_BASE_URL: "http://scraper:3000"
+      WORKER_CONCURRENCY: "8"
+      MAX_ATTEMPTS: "4"
+      INITIAL_BACKOFF_MS: "1000"
+      MAX_BACKOFF_MS: "60000"
+      PER_HOST_RPS: "2"
+      SCRAPER_TIMEOUT_SECS: "90"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      scraper:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - engine
+
+  grafana:
+    image: grafana/grafana-oss:latest
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Editor"
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  pgdata:
